@@ -17,11 +17,16 @@ class TelemetryReading extends Model
         'moisture_4' => 'float',
         'soil_moisture' => 'float',
         'light_intensity' => 'float',
+        'bh1750_ok' => 'boolean',
         'soil_ph' => 'float',
+        'ph_ok' => 'boolean',
         'flow_rate_lpm' => 'float',
         'total_volume_l' => 'float',
+        'pump_on' => 'boolean',
+        'pump_pwm' => 'integer',
         'fuzzy_duration_sec' => 'integer',
         'fuzzy_output' => 'float',
+        'zones_json' => 'array',
         'recorded_at' => 'datetime',
     ];
 }
