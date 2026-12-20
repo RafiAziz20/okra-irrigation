@@ -100,14 +100,18 @@
                         -
                     @endif
                 </span>
-                <span class="text-xs font-medium px-2 py-0.5 rounded {{ $bh1750Ok === false ? 'bg-rose-50 text-rose-700' : 'bg-amber-50 text-amber-700' }}">{{ $lightLabel }}</span>
+                @if ($bh1750Ok !== false)
+                    <span class="text-xs font-medium px-2 py-0.5 rounded bg-amber-50 text-amber-700">{{ $lightLabel }}</span>
+                @endif
             </div>
             @if ($bh1750Ok === false)
                 <p class="text-xs text-rose-700 mt-2">Sensor BH1750 gagal terbaca (Fuzzy anggap 0 W/m² / Mendung)</p>
             @elseif ($estLightLux !== null)
-                <p class="text-xs text-slate-500 mt-2">Est. BH1750 (&times;120): ~{{ number_format($estLightLux) }} lux &bull; Fuzzy 0–1000 W/m²</p>
+                <p class="text-xs text-slate-500 mt-2" title="Estimasi balik dari W/m² × 120">
+                    Est. ~{{ number_format($estLightLux) }} lux &bull; <span style="white-space: nowrap;">Fuzzy 0–1000 W/m²</span>
+                </p>
             @else
-                <p class="text-xs text-slate-500 mt-2">Sensor BH1750 &bull; Input Fuzzy 0–1000 W/m²</p>
+                <p class="text-xs text-slate-500 mt-2">Sensor BH1750 &bull; <span style="white-space: nowrap;">Fuzzy 0–1000 W/m²</span></p>
             @endif
         </div>
 
@@ -215,6 +219,228 @@
                         <div class="text-[11px] text-slate-500 mt-0.5">PWM: {{ $z['pwm'] }}</div>
                     </button>
                 @endforeach
+            </div>
+        </div>
+    </div>
+
+    {{-- Panel Kontrol Perangkat (Revisi 4: smartirrigation/projek01/cmd) --}}
+    @php
+        $manualEnabled = $nodeOnline && $controlMode !== 'AUTO';
+        $pumpConfirmMsg = $anyValveOpen
+            ? 'Nyalakan pompa utama pada PWM penuh (255/255)?'
+            : 'PERINGATAN: Semua valve V1-V4 masih TERTUTUP! Menyalakan pompa berisiko membebani pompa (dead-head). Lanjutkan menyalakan pompa?';
+    @endphp
+    <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-5 space-y-4">
+        <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2">
+            <div>
+                <h2 class="text-base font-bold text-slate-900">Kontrol Perangkat (ESP32)</h2>
+                <p class="text-xs text-slate-500 mt-0.5">
+                    Antrean perintah dikirim <code>bridge.py</code> ke <code class="font-mono">smartirrigation/projek01/cmd</code> (tanpa PIN &bull; konfirmasi klik aktif)
+                </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+                @if (!$nodeOnline)
+                    <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+                        Node Offline (Kontrol Terkunci)
+                    </span>
+                @elseif ($controlMode === 'AUTO')
+                    <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        Online &bull; Mode AUTO (Manual Terkunci)
+                    </span>
+                @else
+                    <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                        Online &bull; Mode MANUAL (Siap Kontrol)
+                    </span>
+                @endif
+            </div>
+        </div>
+
+        @if ($controlFeedback)
+            <div class="flex items-start justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-xs {{ $controlFeedbackType === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : ($controlFeedbackType === 'error' ? 'bg-rose-50 border-rose-200 text-rose-700' : 'bg-sky-50 border-sky-200 text-sky-800') }}">
+                <span>{{ $controlFeedback }}</span>
+                <button
+                    type="button"
+                    wire:click="clearControlFeedback"
+                    class="font-bold px-1 cursor-pointer"
+                    aria-label="Tutup pesan"
+                >&times;</button>
+            </div>
+        @endif
+
+        {{-- Baris Kontrol Mode, Flow & Pompa Utama --}}
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {{-- Mode Sistem & Reset Flow --}}
+            <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                <div class="text-xs font-semibold uppercase tracking-wider text-slate-500">Mode Sistem &amp; Flowmeter</div>
+                <div class="flex flex-wrap gap-2">
+                    <button
+                        type="button"
+                        wire:click="sendModeAuto"
+                        wire:loading.attr="disabled"
+                        @if (!$nodeOnline) disabled @endif
+                        class="px-3.5 py-2 rounded-lg text-xs font-semibold border transition cursor-pointer"
+                        style="{{ $controlMode === 'AUTO' ? 'background:#4f46e5; color:#ffffff; border-color:#4f46e5;' : 'background:#ffffff; color:#334155; border-color:#cbd5e1;' }} {{ !$nodeOnline ? 'opacity:0.5; cursor:not-allowed;' : '' }}"
+                    >
+                        Mode AUTO (Fuzzy)
+                    </button>
+
+                    <button
+                        type="button"
+                        wire:click="sendModeManual"
+                        wire:confirm="Pindah ke MODE MANUAL? ESP32 akan mematikan sementara pompa & seluruh valve (matikanSemuaAktuator)."
+                        wire:loading.attr="disabled"
+                        @if (!$nodeOnline) disabled @endif
+                        class="px-3.5 py-2 rounded-lg text-xs font-semibold border transition cursor-pointer"
+                        style="{{ $controlMode !== 'AUTO' ? 'background:#d97706; color:#ffffff; border-color:#d97706;' : 'background:#ffffff; color:#334155; border-color:#cbd5e1;' }} {{ !$nodeOnline ? 'opacity:0.5; cursor:not-allowed;' : '' }}"
+                    >
+                        Mode MANUAL
+                    </button>
+
+                    <button
+                        type="button"
+                        wire:click="sendResetFlow"
+                        wire:confirm="Reset penghitung total_liter di ESP32 ke 0.00 L? Akumulasi air harian yang sudah tercatat di database hari ini tetap tersimpan."
+                        wire:loading.attr="disabled"
+                        @if (!$nodeOnline) disabled @endif
+                        class="px-3.5 py-2 rounded-lg text-xs font-semibold border bg-rose-50 text-rose-700 border-rose-200 transition cursor-pointer"
+                        style="{{ !$nodeOnline ? 'opacity:0.5; cursor:not-allowed;' : '' }}"
+                    >
+                        Reset Flow (0 L)
+                    </button>
+                </div>
+                <p class="text-[11px] text-slate-500">
+                    Tombol kontrol aktif saat node online. Pindah ke <strong>Mode MANUAL</strong> untuk membuka kontrol pompa &amp; valve.
+                </p>
+            </div>
+
+            {{-- Kontrol Pompa Utama (SET_POMPA) --}}
+            <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Pompa Utama (SET_POMPA)</span>
+                    <span class="text-[11px] font-semibold px-2 py-0.5 rounded {{ $pumpOn ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700' }}">
+                        Status: {{ $pumpOn ? 'MENYALA' : 'MATI' }}
+                    </span>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    <button
+                        type="button"
+                        wire:click="sendPump(true)"
+                        wire:confirm="{{ $pumpConfirmMsg }}"
+                        wire:loading.attr="disabled"
+                        @if (!$manualEnabled) disabled @endif
+                        class="px-4 py-2 rounded-lg text-xs font-semibold border transition cursor-pointer"
+                        style="background:#059669; color:#ffffff; border-color:#059669; {{ !$manualEnabled ? 'opacity:0.45; cursor:not-allowed;' : '' }}"
+                    >
+                        Pompa ON (PWM 255)
+                    </button>
+
+                    <button
+                        type="button"
+                        wire:click="sendPump(false)"
+                        wire:loading.attr="disabled"
+                        @if (!$manualEnabled) disabled @endif
+                        class="px-4 py-2 rounded-lg text-xs font-semibold border transition cursor-pointer"
+                        style="background:#dc2626; color:#ffffff; border-color:#dc2626; {{ !$manualEnabled ? 'opacity:0.45; cursor:not-allowed;' : '' }}"
+                    >
+                        Pompa OFF (PWM 0)
+                    </button>
+                </div>
+                <p class="text-[11px] text-slate-500">
+                    Hanya aktif di mode <strong>MANUAL</strong>. Firmware mematok PWM manual ke 0 atau 255.
+                </p>
+            </div>
+        </div>
+
+        {{-- Kontrol Per Zona Z1 - Z4 (IRIGASI_ZONA & SET_VALVE) --}}
+        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+            @foreach ($zones as $zId => $z)
+                @php
+                    $zoneIrrigating = $z['valve'] && $pumpOn;
+                @endphp
+                <div class="p-3.5 rounded-xl border {{ $z['valve'] ? 'bg-emerald-50 border-emerald-200' : 'bg-slate-50 border-slate-200' }} space-y-2.5">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-sm font-bold text-slate-900">Zona {{ $zId }}</span>
+                        <span class="text-[11px] font-semibold px-2 py-0.5 rounded {{ $z['ok'] === false ? 'bg-rose-50 text-rose-700 border border-rose-200' : 'bg-white text-slate-700 border border-slate-200' }}">
+                            @if ($z['ok'] === false)
+                                M{{ $zId }}: ERR
+                            @elseif ($z['lembab'] !== null)
+                                M{{ $zId }}: {{ number_format($z['lembab'], 1) }}%
+                            @else
+                                M{{ $zId }}: -
+                            @endif
+                        </span>
+                    </div>
+
+                    <div class="flex flex-col gap-1.5">
+                        {{-- 1-Klik Aman: IRIGASI_ZONA (Valve + Pompa bersamaan) --}}
+                        <button
+                            type="button"
+                            wire:click="sendZoneIrrigation({{ $zId }}, {{ $zoneIrrigating ? 'false' : 'true' }})"
+                            wire:loading.attr="disabled"
+                            @if (!$manualEnabled) disabled @endif
+                            class="w-full px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer"
+                            style="{{ $zoneIrrigating ? 'background:#dc2626; color:#ffffff; border-color:#dc2626;' : 'background:#059669; color:#ffffff; border-color:#059669;' }} {{ !$manualEnabled ? 'opacity:0.45; cursor:not-allowed;' : '' }}"
+                            title="IRIGASI_ZONA: menyalakan/mematikan valve V{{ $zId }} + pompa utama bersamaan"
+                        >
+                            {{ $zoneIrrigating ? "Stop Irigasi Z{$zId}" : "Siram Z{$zId} (V{$zId}+Pompa)" }}
+                        </button>
+
+                        {{-- Individual: SET_VALVE --}}
+                        <button
+                            type="button"
+                            wire:click="sendValve({{ $zId }}, {{ $z['valve'] ? 'false' : 'true' }})"
+                            wire:loading.attr="disabled"
+                            @if (!$manualEnabled) disabled @endif
+                            class="w-full px-3 py-1.5 rounded-lg text-xs font-semibold border bg-white text-slate-700 border-slate-200 transition cursor-pointer"
+                            style="{{ !$manualEnabled ? 'opacity:0.45; cursor:not-allowed;' : '' }}"
+                            title="SET_VALVE: membuka/menutup solenoid V{{ $zId }} saja"
+                        >
+                            {{ $z['valve'] ? "Tutup Valve V{$zId}" : "Buka Valve V{$zId} saja" }}
+                        </button>
+                    </div>
+                </div>
+            @endforeach
+        </div>
+
+        {{-- 5 Riwayat Perintah Kontrol Terakhir --}}
+        <div class="border border-slate-200 rounded-lg overflow-hidden">
+            <div class="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">5 Perintah Kontrol Terakhir</span>
+                <span class="text-[11px] text-slate-500">Status <strong>sent</strong> = terkirim ke HiveMQ</span>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="min-w-full divide-y divide-slate-200 text-xs">
+                    <thead class="bg-slate-50 text-left font-semibold uppercase tracking-wider text-slate-500">
+                        <tr>
+                            <th class="px-3 py-2">Waktu</th>
+                            <th class="px-3 py-2">Perintah</th>
+                            <th class="px-3 py-2">Target / Aksi</th>
+                            <th class="px-3 py-2">Status</th>
+                            <th class="px-3 py-2">Keterangan</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-200 bg-white">
+                        @forelse ($recentCommands as $c)
+                            <tr>
+                                <td class="px-3 py-2 font-mono text-slate-700">{{ $c['time'] }}</td>
+                                <td class="px-3 py-2 font-mono font-semibold text-slate-900">{{ $c['cmd'] }}</td>
+                                <td class="px-3 py-2 text-slate-700">{{ $c['detail'] }}</td>
+                                <td class="px-3 py-2">
+                                    <span class="px-2 py-0.5 rounded font-semibold {{ $c['status'] === 'sent' ? 'bg-emerald-100 text-emerald-800' : ($c['status'] === 'failed' ? 'bg-rose-50 text-rose-700 border border-rose-200' : 'bg-amber-100 text-amber-800') }}">
+                                        {{ $c['status'] }}
+                                    </span>
+                                </td>
+                                <td class="px-3 py-2 text-slate-500">{{ $c['note'] !== '' ? $c['note'] : '-' }}</td>
+                            </tr>
+                        @empty
+                            <tr>
+                                <td colspan="5" class="px-3 py-4 text-center text-slate-500">
+                                    Belum ada perintah kontrol yang dikirim dari dashboard.
+                                </td>
+                            </tr>
+                        @endforelse
+                    </tbody>
+                </table>
             </div>
         </div>
     </div>
@@ -377,7 +603,11 @@
                         <div class="font-bold mt-0.5 {{ $sel['ok'] === false ? 'text-rose-700' : 'text-slate-900' }}">
                             {{ $sel['ok'] === false ? 'ERR' : ($sel['lembab'] !== null ? number_format($sel['lembab'], 1) . '%' : '-') }}
                         </div>
-                        <div class="text-[11px] text-slate-500">{{ $sel['label'] }}</div>
+                        @if ($sel['ok'] === false)
+                            <div class="text-[11px] text-rose-700">Sensor tidak valid</div>
+                        @else
+                            <div class="text-[11px] text-slate-500">{{ $sel['label'] }}</div>
+                        @endif
                     </div>
                     <div class="p-3 rounded-lg border {{ $sel['ok'] === true ? 'bg-emerald-50 border-emerald-200' : ($sel['ok'] === false ? 'bg-rose-50 border-rose-200' : 'bg-slate-50 border-slate-200') }}">
                         <div class="text-xs text-slate-500">Sensor Tanah</div>
@@ -406,7 +636,7 @@
 
                 <div class="space-y-2">
                     <div class="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                        Matriks Rule Fuzzy 3&times;3 (R1–R9) &amp; Nilai &alpha;-Predikat
+                        Matriks Rule Fuzzy 3&times;3 (R1–R9) &amp; Nilai <span style="text-transform: none;">&alpha;</span>-Predikat
                     </div>
                     <div class="overflow-x-auto">
                         <table class="min-w-full divide-y divide-slate-200 text-xs border border-slate-200 rounded-lg">
