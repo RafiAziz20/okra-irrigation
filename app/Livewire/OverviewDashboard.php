@@ -13,19 +13,24 @@ class OverviewDashboard extends Component
     public string $deviceId = 'okra-tpst-01';
     public string $locationLabel = 'Lahan Okra – TPST Undip (7m × 0,7m)';
     public string $lastUpdate = '-';
+    public string $lastSeenHuman = '-';
+    public ?int $secondsSinceLastSeen = null;
 
+    public bool $nodeOnline = false;
     public bool $loraOnline = false;
     public bool $mqttConnected = false;
-    public int $rssi = 0;
 
     public ?float $moisture1 = null;
     public ?float $moisture2 = null;
     public ?float $moisture3 = null;
     public ?float $moisture4 = null;
 
-    public float $soilMoisture = 0.0;
-    public float $lightIntensity = 0.0;
-    public float $soilPh = 0.0;
+    public ?float $soilMoisture = null;
+    public ?float $lightIntensity = null;
+    public ?int $estLightLux = null;
+    public ?bool $bh1750Ok = null;
+    public ?float $soilPh = null;
+    public ?bool $phOk = null;
     public float $flowRateLpm = 0.0;
     public float $totalVolumeTodayL = 0.0;
 
@@ -34,14 +39,29 @@ class OverviewDashboard extends Component
     public string $activeRule = '-';
     public ?float $fuzzyOutput = null;
     public string $fuzzyOutputLabel = '-';
-    public int $fuzzyDurationSec = 0;
 
     public string $controlMode = 'AUTO';
+    public string $rawMode = '-';
     public bool $pumpOn = false;
+    public int $pumpPwm = 0;
     public bool $valveOn = false;
-    public int $remainingSec = 0;
+    public bool $hasSensorError = false;
     public string $failsafeState = 'OK';
-    public int $manualDurationSec = 30;
+
+    public array $zones = [];
+    public ?int $selectedZoneId = null;
+
+    public array $fuzzyRulesMeta = [
+        1 => ['light' => 'Mendung', 'moisture' => 'Basah', 'output' => 'Mati'],
+        2 => ['light' => 'Mendung', 'moisture' => 'Lembab', 'output' => 'Mati'],
+        3 => ['light' => 'Mendung', 'moisture' => 'Kering', 'output' => 'Sedang'],
+        4 => ['light' => 'Cerah', 'moisture' => 'Basah', 'output' => 'Mati'],
+        5 => ['light' => 'Cerah', 'moisture' => 'Lembab', 'output' => 'Sedang'],
+        6 => ['light' => 'Cerah', 'moisture' => 'Kering', 'output' => 'Kencang'],
+        7 => ['light' => 'Terik', 'moisture' => 'Basah', 'output' => 'Mati'],
+        8 => ['light' => 'Terik', 'moisture' => 'Lembab', 'output' => 'Sedang'],
+        9 => ['light' => 'Terik', 'moisture' => 'Kering', 'output' => 'Kencang'],
+    ];
 
     public array $recentIrrigations = [];
     public ?array $latestPrediction = null;
@@ -51,40 +71,153 @@ class OverviewDashboard extends Component
         $this->refreshDashboardData();
     }
 
+    public function selectZone(int $zoneId): void
+    {
+        if ($zoneId >= 1 && $zoneId <= 4) {
+            $this->selectedZoneId = $zoneId;
+        }
+    }
+
+    public function closeZoneModal(): void
+    {
+        $this->selectedZoneId = null;
+    }
+
+    private function trapmf(float $x, float $a, float $b, float $c, float $d): float
+    {
+        if ($x <= $a || $x >= $d) {
+            return 0.0;
+        }
+        if ($x >= $b && $x <= $c) {
+            return 1.0;
+        }
+        if ($x > $a && $x < $b) {
+            return ($x - $a) / ($b - $a);
+        }
+
+        return ($d - $x) / ($d - $c);
+    }
+
+    private function trimf(float $x, float $a, float $b, float $c): float
+    {
+        if ($x <= $a || $x >= $c) {
+            return 0.0;
+        }
+        if ($x == $b) {
+            return 1.0;
+        }
+        if ($x > $a && $x < $b) {
+            return ($x - $a) / ($b - $a);
+        }
+
+        return ($c - $x) / ($c - $b);
+    }
+
+    private function resolveMoistureLabel(?float $moisture): string
+    {
+        if ($moisture === null) {
+            return '-';
+        }
+        $x = max(0.0, min(100.0, $moisture));
+        $scores = [
+            'Kering' => $this->trapmf($x, 0, 0, 25, 45),
+            'Lembab' => $this->trimf($x, 35, 55, 75),
+            'Basah' => $this->trapmf($x, 65, 80, 100, 100),
+        ];
+        arsort($scores);
+
+        return (string) array_key_first($scores);
+    }
+
+    private function resolveLightLabel(?float $cahayaW): string
+    {
+        if ($cahayaW === null) {
+            return '-';
+        }
+        $x = max(0.0, min(1000.0, $cahayaW));
+        $scores = [
+            'Mendung' => $this->trapmf($x, 0, 0, 100, 300),
+            'Cerah' => $this->trimf($x, 200, 450, 700),
+            'Terik' => $this->trapmf($x, 600, 800, 1000, 1000),
+        ];
+        arsort($scores);
+
+        return (string) array_key_first($scores);
+    }
+
+    // Diselaraskan dengan ambang fuzzy.ino: if (pwmHasil < 65) pwmHasil = 0
     private function resolveFuzzyOutputLabel(?float $fuzzyOutput): string
     {
         if ($fuzzyOutput === null) {
             return '-';
         }
-
         if ($fuzzyOutput >= 180.0) {
             return 'Kencang';
         }
-
-        if ($fuzzyOutput >= 60.0) {
+        if ($fuzzyOutput >= 65.0) {
             return 'Sedang';
         }
 
         return 'Mati';
     }
 
+    private function formatElapsed(?int $seconds): string
+    {
+        if ($seconds === null) {
+            return '-';
+        }
+        if ($seconds < 60) {
+            return $seconds . ' dtk lalu';
+        }
+        if ($seconds < 3600) {
+            return floor($seconds / 60) . ' mnt lalu';
+        }
+        if ($seconds < 86400) {
+            return floor($seconds / 3600) . ' jam lalu';
+        }
+
+        return floor($seconds / 86400) . ' hari lalu';
+    }
+
     public function refreshDashboardData(): void
     {
+        $tz = config('app.timezone', 'Asia/Jakarta');
         $status = DeviceStatus::where('device_id', $this->deviceId)->first();
         $latestTelemetry = TelemetryReading::where('device_id', $this->deviceId)
             ->latest('recorded_at')
             ->latest('id')
             ->first();
 
+        $lastSeenAt = $status?->last_seen_at
+            ? $status->last_seen_at->copy()->setTimezone($tz)
+            : ($latestTelemetry?->recorded_at ? $latestTelemetry->recorded_at->copy()->setTimezone($tz) : null);
+
+        if ($lastSeenAt) {
+            $nowLocal = now($tz);
+            $this->secondsSinceLastSeen = $lastSeenAt->greaterThan($nowLocal)
+                ? 0
+                : (int) floor($lastSeenAt->diffInSeconds($nowLocal, true));
+            $this->lastSeenHuman = $this->formatElapsed($this->secondsSinceLastSeen);
+            $this->lastUpdate = $lastSeenAt->format('d M Y H:i:s') . ' WIB';
+        } else {
+            $this->secondsSinceLastSeen = null;
+            $this->lastSeenHuman = '-';
+            $this->lastUpdate = 'Menunggu data';
+        }
+
+        // Timeout 15 detik sebagai pengganti LWT karena ESP32 kirim tiap 2 detik
+        $this->nodeOnline = $this->secondsSinceLastSeen !== null && $this->secondsSinceLastSeen <= 15;
+        $this->loraOnline = $this->nodeOnline;
+        $this->mqttConnected = $status ? ((bool) $status->mqtt_connected && $this->nodeOnline) : false;
+
         if ($status) {
-            $this->loraOnline = (bool) $status->lora_online;
-            $this->mqttConnected = (bool) $status->mqtt_connected;
-            $this->rssi = (int) ($status->rssi ?? 0);
             $this->controlMode = (string) ($status->control_mode ?? 'AUTO');
+            $this->rawMode = (string) ($status->raw_mode ?? $this->controlMode);
             $this->pumpOn = (bool) $status->pump_on;
+            $this->pumpPwm = (int) ($status->pump_pwm ?? 0);
             $this->valveOn = (bool) $status->valve_on;
-            $this->remainingSec = (int) ($status->remaining_sec ?? 0);
-            $this->failsafeState = (string) ($status->failsafe_state ?? 'OK');
+            $this->bh1750Ok = $status->bh1750_ok;
+            $this->phOk = $status->ph_ok;
         }
 
         if ($latestTelemetry) {
@@ -93,44 +226,135 @@ class OverviewDashboard extends Component
             $this->moisture3 = $latestTelemetry->moisture_3 !== null ? (float) $latestTelemetry->moisture_3 : null;
             $this->moisture4 = $latestTelemetry->moisture_4 !== null ? (float) $latestTelemetry->moisture_4 : null;
 
-            $this->soilMoisture = (float) $latestTelemetry->soil_moisture;
-            $this->lightIntensity = (float) $latestTelemetry->light_intensity;
-            $this->soilPh = (float) $latestTelemetry->soil_ph;
-            $this->flowRateLpm = (float) $latestTelemetry->flow_rate_lpm;
-            $this->moistureLabel = (string) ($latestTelemetry->moisture_label ?? '-');
-            $this->lightLabel = (string) ($latestTelemetry->light_label ?? '-');
-            $this->activeRule = (string) ($latestTelemetry->active_rule ?? '-');
-            $this->fuzzyOutput = $latestTelemetry->fuzzy_output !== null ? (float) $latestTelemetry->fuzzy_output : null;
+            $this->soilMoisture = $latestTelemetry->soil_moisture !== null ? (float) $latestTelemetry->soil_moisture : null;
+            $this->lightIntensity = $latestTelemetry->light_intensity !== null ? (float) $latestTelemetry->light_intensity : null;
+            $this->soilPh = $latestTelemetry->soil_ph !== null ? (float) $latestTelemetry->soil_ph : null;
+            $this->flowRateLpm = (float) ($latestTelemetry->flow_rate_lpm ?? 0.0);
+
+            if ($this->bh1750Ok === null) {
+                $this->bh1750Ok = $latestTelemetry->bh1750_ok;
+            }
+            if ($this->phOk === null) {
+                $this->phOk = $latestTelemetry->ph_ok;
+            }
+
+            $this->moistureLabel = (string) ($latestTelemetry->moisture_label ?: $this->resolveMoistureLabel($this->soilMoisture));
+            $this->lightLabel = ($this->bh1750Ok === false)
+                ? 'ERR'
+                : (string) ($latestTelemetry->light_label ?: $this->resolveLightLabel($this->lightIntensity));
+
+            $this->activeRule = $this->controlMode === 'AUTO'
+                ? (string) ($latestTelemetry->active_rule ?? '-')
+                : 'Nonaktif (Mode bukan AUTO)';
+
+            $this->fuzzyOutput = $this->controlMode === 'AUTO'
+                ? ($status ? (float) $this->pumpPwm : ($latestTelemetry->fuzzy_output !== null ? (float) $latestTelemetry->fuzzy_output : null))
+                : null;
             $this->fuzzyOutputLabel = $this->resolveFuzzyOutputLabel($this->fuzzyOutput);
-            $this->fuzzyDurationSec = (int) ($latestTelemetry->fuzzy_duration_sec ?? 0);
-            $this->lastUpdate = optional($latestTelemetry->recorded_at)->format('d M Y H:i:s') ?? now()->format('d M Y H:i:s');
         } else {
-            $this->moisture1 = null;
-            $this->moisture2 = null;
-            $this->moisture3 = null;
-            $this->moisture4 = null;
+            $this->moisture1 = $this->moisture2 = $this->moisture3 = $this->moisture4 = null;
+            $this->soilMoisture = null;
+            $this->lightIntensity = null;
+            $this->soilPh = null;
+            $this->moistureLabel = '-';
+            $this->lightLabel = '-';
+            $this->activeRule = '-';
             $this->fuzzyOutput = null;
             $this->fuzzyOutputLabel = '-';
-            $this->lastUpdate = 'Menunggu data';
         }
 
-        $todayVolume = IrrigationLog::where('device_id', $this->deviceId)
-            ->whereDate('started_at', today())
+        // Estimasi balik lux dari cahaya_w (sensor.ino membagi lux / 120.0)
+        $this->estLightLux = ($this->bh1750Ok !== false && $this->lightIntensity !== null)
+            ? (int) round($this->lightIntensity * 120.0)
+            : null;
+
+        // Susun array 4 zona (M1-M4 / V1-V4) dari DeviceStatus.zones_json atau fallback TelemetryReading
+        $rawZones = $status?->zones_json;
+        if (!is_array($rawZones) || empty($rawZones)) {
+            $rawZones = $latestTelemetry?->zones_json;
+        }
+
+        $indexedRaw = [];
+        if (is_array($rawZones)) {
+            foreach ($rawZones as $rz) {
+                if (isset($rz['id'])) {
+                    $indexedRaw[(int) $rz['id']] = $rz;
+                }
+            }
+        }
+
+        $fallbackMoistures = [
+            1 => $this->moisture1,
+            2 => $this->moisture2,
+            3 => $this->moisture3,
+            4 => $this->moisture4,
+        ];
+
+        $zonesBuilt = [];
+        $anySoilError = false;
+        for ($i = 1; $i <= 4; $i++) {
+            $rz = $indexedRaw[$i] ?? null;
+            $ok = $rz !== null ? (bool) ($rz['ok'] ?? false) : null;
+            $lembab = $rz !== null
+                ? ($ok && isset($rz['lembab']) && $rz['lembab'] !== null ? (float) $rz['lembab'] : null)
+                : $fallbackMoistures[$i];
+            $pwm = $rz !== null ? (int) ($rz['pwm'] ?? 0) : 0;
+            $valve = $rz !== null ? (bool) ($rz['valve'] ?? false) : false;
+            $rules = ($rz !== null && $this->controlMode === 'AUTO' && is_array($rz['rules'] ?? null))
+                ? $rz['rules']
+                : [];
+
+            if ($ok === false) {
+                $anySoilError = true;
+            }
+
+            $zonesBuilt[$i] = [
+                'id' => $i,
+                'ok' => $ok,
+                'lembab' => $lembab,
+                'label' => $ok === false ? 'ERR' : $this->resolveMoistureLabel($lembab),
+                'pwm' => $pwm,
+                'pwm_label' => $this->resolveFuzzyOutputLabel((float) $pwm),
+                'valve' => $valve,
+                'rules' => $rules,
+            ];
+        }
+        $this->zones = $zonesBuilt;
+
+        // Status Failsafe berbasis timeout & kondisi sensor
+        $this->hasSensorError = ($this->bh1750Ok === false) || ($this->phOk === false) || $anySoilError;
+        if (!$this->nodeOnline) {
+            $this->failsafeState = $this->pumpOn ? 'OFFLINE (POMPA ON!)' : 'NODE OFFLINE';
+        } elseif ($this->hasSensorError) {
+            $this->failsafeState = 'SENSOR ERR';
+        } else {
+            $this->failsafeState = 'OK';
+        }
+
+        // Total air harian: ambil terbesar antara sum log hari ini vs delta DeviceStatus hari ini (WIB)
+        $todayLogVolume = (float) IrrigationLog::where('device_id', $this->deviceId)
+            ->whereDate('started_at', today($tz))
             ->sum('volume_liters');
 
-        $this->totalVolumeTodayL = round((float) $todayVolume, 2);
+        $statusDailyVolume = 0.0;
+        if ($status && $status->last_seen_at && $status->last_seen_at->copy()->setTimezone($tz)->isToday()) {
+            $statusDailyVolume = (float) ($status->daily_volume_l ?? 0.0);
+        }
+
+        $this->totalVolumeTodayL = round(max($todayLogVolume, $statusDailyVolume), 2);
 
         $this->recentIrrigations = IrrigationLog::where('device_id', $this->deviceId)
             ->latest('started_at')
             ->latest('id')
             ->take(10)
             ->get()
-            ->map(function (IrrigationLog $log) {
+            ->map(function (IrrigationLog $log) use ($tz) {
+                $modeStr = strtoupper((string) $log->mode);
                 return [
-                    'time' => optional($log->started_at)->format('H:i:s') ?? '-',
-                    'mode' => $log->mode,
+                    'time' => optional($log->started_at)->copy()->setTimezone($tz)->format('H:i:s') ?? '-',
+                    'mode' => str_starts_with($modeStr, 'AUTO') ? 'AUTO' : $modeStr,
                     'moisture' => $log->soil_moisture_start !== null ? number_format((float) $log->soil_moisture_start, 1) . '%' : '-',
-                    'light' => $log->light_intensity_start !== null ? (float) $log->light_intensity_start . ' Lux' : '-',
+                    'light' => $log->light_intensity_start !== null ? number_format((float) $log->light_intensity_start, 1) . ' W/m²' : '-',
                     'duration' => $log->duration_sec . ' dtk',
                     'volume' => number_format((float) $log->volume_liters, 2) . ' L',
                     'status' => $log->status,
@@ -152,8 +376,8 @@ class OverviewDashboard extends Component
             $this->latestPrediction = [
                 'status' => (string) ($latestPrediction->status ?? 'insufficient_data'),
                 'model_version' => (string) ($latestPrediction->model_version ?? '-'),
-                'predicted_at' => optional($latestPrediction->predicted_at)->format('d M Y H:i:s') ?? '-',
-                'target_time' => optional($latestPrediction->target_time)->format('H:i:s') ?? '-',
+                'predicted_at' => optional($latestPrediction->predicted_at)->copy()->setTimezone($tz)->format('d M Y H:i:s') ?? '-',
+                'target_time' => optional($latestPrediction->target_time)->copy()->setTimezone($tz)->format('H:i:s') ?? '-',
                 'horizon_minutes' => (int) ($latestPrediction->horizon_minutes ?? 30),
                 'predicted_water_liters' => $latestPrediction->predicted_water_liters !== null
                     ? number_format((float) $latestPrediction->predicted_water_liters, 3) . ' L'
@@ -166,7 +390,7 @@ class OverviewDashboard extends Component
                     : '-',
                 'fuzzy_duration_sec' => $latestPrediction->fuzzy_duration_sec !== null
                     ? (int) $latestPrediction->fuzzy_duration_sec . ' dtk'
-                    : $this->fuzzyDurationSec . ' dtk',
+                    : '-',
                 'predicted_soil_moisture' => $latestPrediction->predicted_soil_moisture !== null
                     ? number_format((float) $latestPrediction->predicted_soil_moisture, 2) . '%'
                     : '-',
