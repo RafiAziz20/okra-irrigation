@@ -13,10 +13,26 @@ class LoggerIngestController extends Controller
         private readonly LoggerIngestService $ingestService
     ) {}
 
+    private function zoneRules(): array
+    {
+        return [
+            'zones' => ['nullable', 'array', 'max:4'],
+            'zones.*.id' => ['required_with:zones', 'integer', 'between:1,4'],
+            'zones.*.ok' => ['required_with:zones', 'boolean'],
+            'zones.*.lembab' => ['nullable', 'numeric', 'between:0,100'],
+            'zones.*.pwm' => ['nullable', 'integer', 'between:0,255'],
+            'zones.*.valve' => ['required_with:zones', 'boolean'],
+            'zones.*.rules' => ['nullable', 'array', 'max:9'],
+            'zones.*.rules.*.r' => ['required_with:zones.*.rules', 'integer', 'between:1,9'],
+            'zones.*.rules.*.a' => ['required_with:zones.*.rules', 'numeric', 'between:0,1'],
+        ];
+    }
+
     public function telemetry(Request $request): JsonResponse
     {
-        $validated = $request->validate([
+        $validated = $request->validate(array_merge([
             'device_id' => ['nullable', 'string', 'max:64'],
+            'control_mode' => ['nullable', 'string', 'max:20'],
             'recorded_at' => ['nullable', 'date'],
             'moisture_1' => ['nullable', 'numeric', 'between:0,100'],
             'moisture_2' => ['nullable', 'numeric', 'between:0,100'],
@@ -24,42 +40,19 @@ class LoggerIngestController extends Controller
             'moisture_4' => ['nullable', 'numeric', 'between:0,100'],
             'soil_moisture' => ['nullable', 'numeric', 'between:0,100'],
             'light_intensity' => ['nullable', 'numeric', 'min:0'],
+            'bh1750_ok' => ['nullable', 'boolean'],
             'soil_ph' => ['nullable', 'numeric', 'between:0,14'],
+            'ph_ok' => ['nullable', 'boolean'],
             'flow_rate_lpm' => ['nullable', 'numeric', 'min:0'],
             'total_volume_l' => ['nullable', 'numeric', 'min:0'],
-            'moisture_label' => ['nullable', 'string', 'max:50'],
-            'light_label' => ['nullable', 'string', 'max:50'],
+            'pump_on' => ['nullable', 'boolean'],
+            'pump_pwm' => ['nullable', 'integer', 'between:0,255'],
+            'moisture_label' => ['nullable', 'string', 'max:30'],
+            'light_label' => ['nullable', 'string', 'max:30'],
             'active_rule' => ['nullable', 'string', 'max:255'],
             'fuzzy_duration_sec' => ['nullable', 'integer', 'min:0'],
             'fuzzy_output' => ['nullable', 'numeric', 'between:0,255'],
-        ]);
-
-        $hasMoisture1To4 = isset($validated['moisture_1'])
-            || isset($validated['moisture_2'])
-            || isset($validated['moisture_3'])
-            || isset($validated['moisture_4']);
-
-        if (!isset($validated['soil_moisture']) && !$hasMoisture1To4) {
-            return response()->json([
-                'ok' => false,
-                'message' => 'Minimal soil_moisture atau salah satu moisture_1..moisture_4 harus dikirim.',
-            ], 422);
-        }
-
-        if (!isset($validated['soil_moisture']) && $hasMoisture1To4) {
-            $zones = array_filter([
-                $validated['moisture_1'] ?? null,
-                $validated['moisture_2'] ?? null,
-                $validated['moisture_3'] ?? null,
-                $validated['moisture_4'] ?? null,
-            ], static fn ($val) => $val !== null);
-
-            if (!empty($zones)) {
-                $validated['soil_moisture'] = round(array_sum($zones) / count($zones), 2);
-            }
-        }
-
-        $validated['light_intensity'] = $validated['light_intensity'] ?? 0;
+        ], $this->zoneRules()));
 
         $record = $this->ingestService->storeTelemetry($validated);
 
@@ -81,8 +74,8 @@ class LoggerIngestController extends Controller
             'volume_liters' => ['required', 'numeric', 'min:0'],
             'pump_used' => ['nullable', 'boolean'],
             'valve_used' => ['nullable', 'boolean'],
-            'failsafe_state' => ['nullable', 'string', 'max:50'],
-            'status' => ['nullable', 'string', 'max:50'],
+            'failsafe_state' => ['nullable', 'string', 'max:20'],
+            'status' => ['nullable', 'string', 'max:30'],
             'started_at' => ['nullable', 'date'],
             'ended_at' => ['nullable', 'date'],
         ]);
@@ -98,18 +91,23 @@ class LoggerIngestController extends Controller
 
     public function status(Request $request): JsonResponse
     {
-        $validated = $request->validate([
+        $validated = $request->validate(array_merge([
             'device_id' => ['nullable', 'string', 'max:64'],
             'lora_online' => ['required', 'boolean'],
             'mqtt_connected' => ['required', 'boolean'],
             'rssi' => ['nullable', 'integer'],
+            'bh1750_ok' => ['nullable', 'boolean'],
+            'ph_ok' => ['nullable', 'boolean'],
             'control_mode' => ['nullable', 'string', 'max:20'],
+            'raw_mode' => ['nullable', 'string', 'max:32'],
             'pump_on' => ['required', 'boolean'],
+            'pump_pwm' => ['nullable', 'integer', 'between:0,255'],
             'valve_on' => ['required', 'boolean'],
             'remaining_sec' => ['nullable', 'integer', 'min:0'],
-            'failsafe_state' => ['nullable', 'string', 'max:50'],
+            'total_volume_l' => ['nullable', 'numeric', 'min:0'],
+            'failsafe_state' => ['nullable', 'string', 'max:20'],
             'last_seen_at' => ['nullable', 'date'],
-        ]);
+        ], $this->zoneRules()));
 
         $record = $this->ingestService->updateStatus($validated);
 
