@@ -2,6 +2,7 @@
 
 namespace App\Livewire;
 
+use App\Models\DeviceCommand;
 use App\Models\DeviceStatus;
 use App\Models\IrrigationLog;
 use App\Models\MlPrediction;
@@ -45,11 +46,17 @@ class OverviewDashboard extends Component
     public bool $pumpOn = false;
     public int $pumpPwm = 0;
     public bool $valveOn = false;
+    public bool $anyValveOpen = false;
     public bool $hasSensorError = false;
     public string $failsafeState = 'OK';
 
     public array $zones = [];
     public ?int $selectedZoneId = null;
+
+    public ?string $controlFeedback = null;
+    public string $controlFeedbackType = 'info';
+    public ?int $controlFeedbackExpiresAt = null;
+    public array $recentCommands = [];
 
     public array $fuzzyRulesMeta = [
         1 => ['light' => 'Mendung', 'moisture' => 'Basah', 'output' => 'Mati'],
@@ -81,6 +88,161 @@ class OverviewDashboard extends Component
     public function closeZoneModal(): void
     {
         $this->selectedZoneId = null;
+    }
+
+    public function clearControlFeedback(): void
+    {
+        $this->controlFeedback = null;
+        $this->controlFeedbackExpiresAt = null;
+    }
+
+    private function setFeedback(string $type, string $message): void
+    {
+        $this->controlFeedbackType = $type;
+        $this->controlFeedback = $message;
+        $this->controlFeedbackExpiresAt = time() + 12;
+    }
+
+    private function enqueueCommand(string $cmd, array $payload, string $summary, bool $requiresManual = false): void
+    {
+        // Segarkan status online & mode agar keputusan validasi selalu terbaru
+        $this->refreshDashboardData();
+
+        if (!$this->nodeOnline) {
+            $this->setFeedback(
+                'error',
+                "Node ESP32 sedang offline (>15 dtk). Perintah {$summary} dibatalkan agar tidak tereksekusi tertunda."
+            );
+            return;
+        }
+
+        if ($requiresManual && $this->controlMode === 'AUTO') {
+            $this->setFeedback(
+                'error',
+                "Aktifkan Mode MANUAL terlebih dahulu sebelum menjalankan {$summary}."
+            );
+            return;
+        }
+
+        $record = DeviceCommand::create([
+            'device_id' => $this->deviceId,
+            'cmd' => $cmd,
+            'payload_json' => $payload,
+            'status' => 'pending',
+            'requested_by_ip' => request()->ip(),
+            'note' => $summary,
+        ]);
+
+        $this->setFeedback(
+            'success',
+            "Perintah {$summary} masuk antrean (#{$record->id}) menuju smartirrigation/projek01/cmd."
+        );
+        $this->loadRecentCommands();
+    }
+
+    public function sendModeAuto(): void
+    {
+        $this->enqueueCommand('MODE_AUTO', ['cmd' => 'MODE_AUTO'], 'Mode AUTO', false);
+    }
+
+    public function sendModeManual(): void
+    {
+        $this->enqueueCommand('MODE_MANUAL', ['cmd' => 'MODE_MANUAL'], 'Mode MANUAL (matikan aktuator)', false);
+    }
+
+    public function sendZoneIrrigation(int $zoneId, bool $state): void
+    {
+        if ($zoneId < 1 || $zoneId > 4) {
+            return;
+        }
+        $label = $state ? 'ON' : 'OFF';
+        $this->enqueueCommand(
+            'IRIGASI_ZONA',
+            ['cmd' => 'IRIGASI_ZONA', 'id' => $zoneId, 'state' => $state],
+            "Irigasi Z{$zoneId} {$label}",
+            true
+        );
+    }
+
+    public function sendValve(int $zoneId, bool $state): void
+    {
+        if ($zoneId < 1 || $zoneId > 4) {
+            return;
+        }
+        $label = $state ? 'BUKA' : 'TUTUP';
+        $this->enqueueCommand(
+            'SET_VALVE',
+            ['cmd' => 'SET_VALVE', 'id' => $zoneId, 'state' => $state],
+            "Valve V{$zoneId} {$label}",
+            true
+        );
+    }
+
+    public function sendPump(bool $state): void
+    {
+        $label = $state ? 'ON (PWM 255)' : 'OFF';
+        $this->enqueueCommand(
+            'SET_POMPA',
+            ['cmd' => 'SET_POMPA', 'state' => $state],
+            "Pompa {$label}",
+            true
+        );
+    }
+
+    public function sendResetFlow(): void
+    {
+        $this->enqueueCommand('RESET_FLOW', ['cmd' => 'RESET_FLOW'], 'Reset Flow (0.00 L)', false);
+    }
+
+    private function formatCommandDetail(DeviceCommand $row): string
+    {
+        $p = is_array($row->payload_json) ? $row->payload_json : [];
+        $cmd = (string) $row->cmd;
+
+        if ($cmd === 'IRIGASI_ZONA') {
+            $id = (int) ($p['id'] ?? 0);
+            $st = !empty($p['state']) ? 'ON' : 'OFF';
+            return "Z{$id} + Pompa → {$st}";
+        }
+        if ($cmd === 'SET_VALVE') {
+            $id = (int) ($p['id'] ?? 0);
+            $st = !empty($p['state']) ? 'BUKA' : 'TUTUP';
+            return "V{$id} → {$st}";
+        }
+        if ($cmd === 'SET_POMPA') {
+            return !empty($p['state']) ? 'Pompa → ON (255)' : 'Pompa → OFF (0)';
+        }
+        if ($cmd === 'MODE_AUTO') {
+            return 'Pindah ke MENU_AUTO';
+        }
+        if ($cmd === 'MODE_MANUAL') {
+            return 'MENU_MANUAL (stop semua)';
+        }
+        if ($cmd === 'RESET_FLOW') {
+            return 'total_liter → 0.00 L';
+        }
+
+        return '-';
+    }
+
+    private function loadRecentCommands(): void
+    {
+        $tz = config('app.timezone', 'Asia/Jakarta');
+        $this->recentCommands = DeviceCommand::where('device_id', $this->deviceId)
+            ->latest('id')
+            ->take(5)
+            ->get()
+            ->map(function (DeviceCommand $row) use ($tz) {
+                return [
+                    'id' => $row->id,
+                    'time' => optional($row->created_at)->copy()->setTimezone($tz)->format('H:i:s') ?? '-',
+                    'cmd' => (string) $row->cmd,
+                    'detail' => $this->formatCommandDetail($row),
+                    'status' => (string) $row->status,
+                    'note' => (string) ($row->note ?? ''),
+                ];
+            })
+            ->toArray();
     }
 
     private function trapmf(float $x, float $a, float $b, float $c, float $d): float
@@ -181,6 +343,10 @@ class OverviewDashboard extends Component
 
     public function refreshDashboardData(): void
     {
+        if ($this->controlFeedbackExpiresAt !== null && time() > $this->controlFeedbackExpiresAt) {
+            $this->clearControlFeedback();
+        }
+
         $tz = config('app.timezone', 'Asia/Jakarta');
         $status = DeviceStatus::where('device_id', $this->deviceId)->first();
         $latestTelemetry = TelemetryReading::where('device_id', $this->deviceId)
@@ -292,6 +458,7 @@ class OverviewDashboard extends Component
 
         $zonesBuilt = [];
         $anySoilError = false;
+        $anyOpen = false;
         for ($i = 1; $i <= 4; $i++) {
             $rz = $indexedRaw[$i] ?? null;
             $ok = $rz !== null ? (bool) ($rz['ok'] ?? false) : null;
@@ -307,6 +474,9 @@ class OverviewDashboard extends Component
             if ($ok === false) {
                 $anySoilError = true;
             }
+            if ($valve) {
+                $anyOpen = true;
+            }
 
             $zonesBuilt[$i] = [
                 'id' => $i,
@@ -320,6 +490,7 @@ class OverviewDashboard extends Component
             ];
         }
         $this->zones = $zonesBuilt;
+        $this->anyValveOpen = $anyOpen;
 
         // Status Failsafe berbasis timeout & kondisi sensor
         $this->hasSensorError = ($this->bh1750Ok === false) || ($this->phOk === false) || $anySoilError;
@@ -361,6 +532,8 @@ class OverviewDashboard extends Component
                 ];
             })
             ->toArray();
+
+        $this->loadRecentCommands();
 
         $latestPrediction = MlPrediction::query()
             ->where('device_id', $this->deviceId)
