@@ -1,6 +1,8 @@
 import json
 import logging
 import os
+import signal
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -24,18 +26,33 @@ except Exception:
 MQTT_HOST = os.getenv("MQTT_HOST", "broker.hivemq.com")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 MQTT_TOPIC = os.getenv("MQTT_TOPIC", "smartirrigation/projek01/data")
+MQTT_CMD_TOPIC = os.getenv("MQTT_CMD_TOPIC", "smartirrigation/projek01/cmd")
 MQTT_USERNAME = os.getenv("MQTT_USERNAME", "")
 MQTT_PASSWORD = os.getenv("MQTT_PASSWORD", "")
 
-API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1/api/ingest")
+API_BASE_URL = os.getenv("API_BASE_URL", "[http://127.0.0.1/api/ingest](http://127.0.0.1/api/ingest)")
+_API_BASE_CLEAN = API_BASE_URL.rstrip("/")
+_DEFAULT_COMMANDS_API = (
+    _API_BASE_CLEAN[: -len("/ingest")] + "/commands"
+    if _API_BASE_CLEAN.endswith("/ingest")
+    else _API_BASE_CLEAN + "/commands"
+)
+COMMANDS_API_BASE_URL = os.getenv("COMMANDS_API_BASE_URL", _DEFAULT_COMMANDS_API)
+BRIDGE_API_TOKEN = os.getenv("BRIDGE_API_TOKEN", "").strip()
+CMD_POLL_INTERVAL_SEC = float(os.getenv("CMD_POLL_INTERVAL_SEC", "1.0"))
+
 DEFAULT_DEVICE_ID = os.getenv("DEVICE_ID", "okra-tpst-01")
 TELEMETRY_INTERVAL_SEC = float(os.getenv("TELEMETRY_INTERVAL_SEC", "10"))
 REQUEST_TIMEOUT = float(os.getenv("REQUEST_TIMEOUT", "10"))
+
+STOP_EVENT = threading.Event()
+MQTT_CONNECTED = threading.Event()
 
 # State lokal bridge untuk throttling telemetry & pelacakan sesi irigasi
 STATE: Dict[str, Any] = {
     "last_telemetry_ts": 0.0,
     "last_status_log_ts": 0.0,
+    "last_cmd_err_log_ts": 0.0,
     "last_signature": None,
     "last_total_liter": None,
     "session_active": False,
@@ -209,7 +226,9 @@ def parse_esp32_payload(raw: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, 
     if is_auto:
         dom_parts = []
         for z in zones:
-            if z["rules"]:
+            if not z["ok"]:
+                dom_parts.append(f"Z{z['id']}:ERR")
+            elif z["rules"]:
                 top = max(z["rules"], key=lambda item: item["a"])
                 dom_parts.append(f"Z{z['id']}:R{top['r']}({top['a']:.2f})")
         active_rule = " | ".join(dom_parts) if dom_parts else "Tidak ada rule aktif"
@@ -300,8 +319,14 @@ def track_irrigation_session(meta: Dict[str, Any]) -> None:
     elif total >= prev:
         delta = total - prev
     else:
-        # ESP32 restart -> counter total_liter reset
+        # ESP32 restart atau RESET_FLOW -> counter total_liter reset
         delta = total
+        logging.info(
+            "Counter total_liter reset terdeteksi (%.2f -> %.2f L), delta=%.2f L",
+            prev,
+            total,
+            delta,
+        )
     STATE["last_total_liter"] = total
 
     ts: datetime = meta["ts"]
@@ -344,13 +369,101 @@ def track_irrigation_session(meta: Dict[str, Any]) -> None:
         STATE["session_volume_l"] = 0.0
 
 
+def ack_command(cmd_id: int, status: str, error: Optional[str] = None) -> None:
+    url = f"{COMMANDS_API_BASE_URL.rstrip('/')}/{cmd_id}/ack"
+    body: Dict[str, Any] = {"status": status}
+    if error:
+        body["error"] = error[:255]
+    try:
+        resp = requests.post(
+            url,
+            json=body,
+            headers={"X-Bridge-Token": BRIDGE_API_TOKEN},
+            timeout=REQUEST_TIMEOUT,
+        )
+        resp.raise_for_status()
+    except Exception as exc:
+        logging.error("Gagal mengirim ACK CMD #%s (%s): %s", cmd_id, status, exc)
+
+
+def poll_and_dispatch_commands(client: mqtt.Client) -> None:
+    if not BRIDGE_API_TOKEN or not MQTT_CONNECTED.is_set():
+        return
+
+    url = f"{COMMANDS_API_BASE_URL.rstrip('/')}/pending"
+    try:
+        resp = requests.get(
+            url,
+            params={"device_id": DEFAULT_DEVICE_ID, "limit": 10},
+            headers={"X-Bridge-Token": BRIDGE_API_TOKEN},
+            timeout=REQUEST_TIMEOUT,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception as exc:
+        now_mono = time.monotonic()
+        if now_mono - STATE["last_cmd_err_log_ts"] >= 30.0:
+            logging.error("Gagal mengambil antrean perintah (%s): %s", url, exc)
+            STATE["last_cmd_err_log_ts"] = now_mono
+        return
+
+    commands = data.get("commands") if isinstance(data, dict) else None
+    if not isinstance(commands, list):
+        return
+
+    for item in commands:
+        if not isinstance(item, dict):
+            continue
+        cmd_id = to_int(item.get("id"))
+        payload = item.get("payload")
+        if cmd_id is None or not isinstance(payload, dict) or not isinstance(payload.get("cmd"), str):
+            if cmd_id is not None:
+                ack_command(cmd_id, "failed", "Format payload perintah tidak valid")
+            continue
+
+        payload_str = json.dumps(payload, separators=(",", ":"))
+        try:
+            info = client.publish(MQTT_CMD_TOPIC, payload_str, qos=1, retain=False)
+            info.wait_for_publish(timeout=5.0)
+            if info.rc == mqtt.MQTT_ERR_SUCCESS and info.is_published():
+                ack_command(cmd_id, "sent")
+                logging.info("CMD #%s terkirim -> %s: %s", cmd_id, MQTT_CMD_TOPIC, payload_str)
+            else:
+                err = f"Publish MQTT gagal (rc={info.rc}, published={info.is_published()})"
+                ack_command(cmd_id, "failed", err)
+                logging.error("CMD #%s gagal: %s", cmd_id, err)
+        except Exception as exc:
+            err = f"Exception publish MQTT: {exc}"
+            ack_command(cmd_id, "failed", err)
+            logging.error("CMD #%s gagal: %s", cmd_id, err)
+
+
 def on_connect(client: mqtt.Client, userdata: Any, flags: Any, rc: Any, properties: Any = None) -> None:
     failed = getattr(rc, "is_failure", rc != 0)
     if failed:
+        MQTT_CONNECTED.clear()
         logging.error("Gagal konek ke MQTT Broker %s:%s (rc=%s)", MQTT_HOST, MQTT_PORT, rc)
         return
-    logging.info("Terhubung ke MQTT Broker %s:%s, subscribe %s", MQTT_HOST, MQTT_PORT, MQTT_TOPIC)
+    MQTT_CONNECTED.set()
+    logging.info(
+        "Terhubung ke MQTT Broker %s:%s, subscribe %s (cmd=%s)",
+        MQTT_HOST,
+        MQTT_PORT,
+        MQTT_TOPIC,
+        MQTT_CMD_TOPIC,
+    )
     client.subscribe(MQTT_TOPIC)
+
+
+def on_disconnect(
+    client: mqtt.Client,
+    userdata: Any,
+    disconnect_flags: Any,
+    reason_code: Any,
+    properties: Any = None,
+) -> None:
+    MQTT_CONNECTED.clear()
+    logging.warning("Terputus dari MQTT Broker %s:%s (rc=%s)", MQTT_HOST, MQTT_PORT, reason_code)
 
 
 def on_message(client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) -> None:
@@ -383,23 +496,47 @@ def on_message(client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) -> Non
         logging.error("Gagal memproses pesan topik %s: %s", msg.topic, exc)
 
 
+def _handle_stop(signum: int, frame: Any) -> None:
+    STOP_EVENT.set()
+
+
 def main() -> None:
+    signal.signal(signal.SIGTERM, _handle_stop)
+    signal.signal(signal.SIGINT, _handle_stop)
+
     client_id = f"okra-vps-bridge-{uuid.uuid4().hex[:8]}"
     logging.info(
-        "Memulai okra-mqtt-bridge (host=%s:%s, topic=%s, api=%s, interval=%.1fs)",
+        "Memulai okra-mqtt-bridge (host=%s:%s, sub=%s, pub=%s, api=%s, cmd_api=%s, interval=%.1fs, cmd_poll=%.1fs)",
         MQTT_HOST,
         MQTT_PORT,
         MQTT_TOPIC,
+        MQTT_CMD_TOPIC,
         API_BASE_URL,
+        COMMANDS_API_BASE_URL,
         TELEMETRY_INTERVAL_SEC,
+        CMD_POLL_INTERVAL_SEC,
     )
+    if not BRIDGE_API_TOKEN:
+        logging.warning("BRIDGE_API_TOKEN kosong — polling perintah kontrol web dinonaktifkan!")
+
     client = mqtt.Client(client_id=client_id, callback_api_version=mqtt.CallbackAPIVersion.VERSION2)
     if MQTT_USERNAME:
         client.username_pw_set(MQTT_USERNAME, MQTT_PASSWORD)
     client.on_connect = on_connect
+    client.on_disconnect = on_disconnect
     client.on_message = on_message
-    client.connect(MQTT_HOST, MQTT_PORT, keepalive=60)
-    client.loop_forever()
+    client.reconnect_delay_set(min_delay=2, max_delay=30)
+    client.connect_async(MQTT_HOST, MQTT_PORT, keepalive=60)
+    client.loop_start()
+
+    try:
+        while not STOP_EVENT.is_set():
+            poll_and_dispatch_commands(client)
+            STOP_EVENT.wait(CMD_POLL_INTERVAL_SEC)
+    finally:
+        logging.info("Menghentikan okra-mqtt-bridge...")
+        client.loop_stop()
+        client.disconnect()
 
 
 if __name__ == "__main__":
