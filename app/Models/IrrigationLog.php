@@ -12,7 +12,7 @@ class IrrigationLog extends Model
 
     protected $casts = [
         'soil_moisture_start' => 'float',
-        'light_intensity_start' => 'integer',
+        'light_intensity_start' => 'float',
         'duration_sec' => 'integer',
         'volume_liters' => 'float',
         'pump_used' => 'boolean',
