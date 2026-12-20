@@ -16,10 +16,10 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-            {{-- Status LoRa --}}
+            {{-- Status Wi-Fi (sementara tetap membaca variabel $loraOnline agar backend tidak rusak) --}}
             <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold {{ $loraOnline ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200' }}">
                 <span class="w-2 h-2 rounded-full {{ $loraOnline ? 'bg-emerald-500' : 'bg-rose-500' }}"></span>
-                LoRa: {{ $loraOnline ? 'Online' : 'Offline' }}
+                Wi-Fi: {{ $loraOnline ? 'Terhubung' : 'Terputus' }}
             </span>
 
             {{-- Status MQTT --}}
@@ -28,9 +28,9 @@
                 MQTT: {{ $mqttConnected ? 'Terhubung' : 'Terputus' }}
             </span>
 
-            {{-- RSSI --}}
+            {{-- RSSI Wi-Fi --}}
             <span class="inline-flex items-center px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200">
-                RSSI: {{ $rssi }} dBm
+                Wi-Fi RSSI: {{ $rssi }} dBm
             </span>
 
             {{-- Tombol Refresh Manual --}}
@@ -76,21 +76,21 @@
         {{-- Intensitas Cahaya --}}
         <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-5">
             <div class="text-xs font-semibold uppercase tracking-wider text-slate-500">Intensitas Cahaya</div>
-            <div class="mt-2 flex items-baseline justify-between">
-                <span class="text-3xl font-bold text-slate-900">{{ number_format($lightIntensity) }}</span>
+            <div class="mt-2 flex items-baseline justify-between gap-2">
+                <span class="text-3xl font-bold text-slate-900">{{ number_format($lightIntensity) }} <span class="text-base font-semibold text-slate-500">lux</span></span>
                 <span class="text-xs font-medium px-2 py-0.5 rounded bg-amber-50 text-amber-700">{{ $lightLabel }}</span>
             </div>
-            <p class="text-xs text-slate-500 mt-2">Sensor Cahaya (Input Fuzzy)</p>
+            <p class="text-xs text-slate-500 mt-2">Sensor BH1750 &bull; Input Fuzzy (satuan lux)</p>
         </div>
 
         {{-- pH Tanah --}}
         <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-5">
             <div class="text-xs font-semibold uppercase tracking-wider text-slate-500">pH Tanah</div>
-            <div class="mt-2 flex items-baseline justify-between">
+            <div class="mt-2 flex items-baseline justify-between gap-2">
                 <span class="text-3xl font-bold text-slate-900">{{ number_format($soilPh, 2) }}</span>
-                <span class="text-xs font-medium px-2 py-0.5 rounded bg-emerald-50 text-emerald-700">Acuan Okra 6,0–6,8</span>
+                <span class="text-xs font-medium px-2 py-0.5 rounded bg-emerald-50 text-emerald-700">Acuan Okra 6.0–6.8</span>
             </div>
-            <p class="text-xs text-slate-500 mt-2">Monitoring kondisi media tanam</p>
+            <p class="text-xs text-slate-500 mt-2">Skala pH 0–14 &bull; Monitoring kondisi media tanam</p>
         </div>
 
         {{-- Flowmeter & Akumulasi Air --}}
