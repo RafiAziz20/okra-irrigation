@@ -1,8 +1,10 @@
 import json
 import logging
 import os
-from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
 
 import paho.mqtt.client as mqtt
 import requests
@@ -12,13 +14,46 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(message)s",
 )
 
-MQTT_HOST = os.getenv("MQTT_HOST", "127.0.0.1")
-MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
-MQTT_TOPIC_PREFIX = os.getenv("MQTT_TOPIC_PREFIX", "okra/tpst-01")
+try:
+    from zoneinfo import ZoneInfo
 
-API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000/api/ingest")
+    LOCAL_TZ = ZoneInfo("Asia/Jakarta")
+except Exception:
+    LOCAL_TZ = timezone(timedelta(hours=7))
+
+MQTT_HOST = os.getenv("MQTT_HOST", "broker.hivemq.com")
+MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
+MQTT_TOPIC = os.getenv("MQTT_TOPIC", "smartirrigation/projek01/data")
+MQTT_USERNAME = os.getenv("MQTT_USERNAME", "")
+MQTT_PASSWORD = os.getenv("MQTT_PASSWORD", "")
+
+API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1/api/ingest")
 DEFAULT_DEVICE_ID = os.getenv("DEVICE_ID", "okra-tpst-01")
+TELEMETRY_INTERVAL_SEC = float(os.getenv("TELEMETRY_INTERVAL_SEC", "10"))
 REQUEST_TIMEOUT = float(os.getenv("REQUEST_TIMEOUT", "10"))
+
+# State lokal bridge untuk throttling telemetry & pelacakan sesi irigasi
+STATE: Dict[str, Any] = {
+    "last_telemetry_ts": 0.0,
+    "last_status_log_ts": 0.0,
+    "last_signature": None,
+    "last_total_liter": None,
+    "session_active": False,
+    "session_started_at": None,
+    "session_mode": "AUTO",
+    "session_moisture_start": None,
+    "session_light_start": None,
+    "session_valve_used": False,
+    "session_volume_l": 0.0,
+}
+
+
+def now_local() -> datetime:
+    return datetime.now(LOCAL_TZ)
+
+
+def fmt_dt(dt: datetime) -> str:
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
 
 
 def to_float(val: Any) -> Optional[float]:
@@ -39,93 +74,283 @@ def to_int(val: Any) -> Optional[int]:
         return None
 
 
-def to_bool(val: Any) -> Optional[bool]:
-    if val is None:
-        return None
+def to_bool(val: Any) -> bool:
     if isinstance(val, bool):
         return val
     if isinstance(val, (int, float)):
         return bool(int(val))
     if isinstance(val, str):
-        s = val.strip().lower()
-        if s in {"1", "true", "on", "open", "menyala", "terbuka", "aktif"}:
-            return True
-        if s in {"0", "false", "off", "close", "closed", "mati", "tertutup", "nonaktif"}:
-            return False
-    return None
+        return val.strip().lower() in {"1", "true", "on", "open", "menyala", "terbuka", "aktif"}
+    return False
 
 
-def normalize_telemetry(raw: Dict[str, Any]) -> Dict[str, Any]:
-    m1 = to_float(raw.get("moisture_1"))
-    m2 = to_float(raw.get("moisture_2"))
-    m3 = to_float(raw.get("moisture_3"))
-    m4 = to_float(raw.get("moisture_4"))
+# --- Fungsi keanggotaan identik dengan fuzzy.ino milik Septhian ---
+def trapmf(x: float, a: float, b: float, c: float, d: float) -> float:
+    if x <= a or x >= d:
+        return 0.0
+    if b <= x <= c:
+        return 1.0
+    if a < x < b:
+        return (x - a) / (b - a)
+    return (d - x) / (d - c)
 
-    valid_moistures = [m for m in (m1, m2, m3, m4) if m is not None]
-    soil_moisture = to_float(raw.get("soil_moisture"))
-    if soil_moisture is None and valid_moistures:
-        soil_moisture = round(sum(valid_moistures) / len(valid_moistures), 2)
 
-    # Pisahkan output fuzzy (0-255) dari durasi penyiraman (detik)
-    fuzzy_output = to_float(
-        raw.get("fuzzy_output") if raw.get("fuzzy_output") is not None else raw.get("output1")
-    )
-    fuzzy_duration_sec = to_int(
-        raw.get("irrigation_duration")
-        if raw.get("irrigation_duration") is not None
-        else raw.get("fuzzy_duration_sec")
-    )
+def trimf(x: float, a: float, b: float, c: float) -> float:
+    if x <= a or x >= c:
+        return 0.0
+    if x == b:
+        return 1.0
+    if a < x < b:
+        return (x - a) / (b - a)
+    return (c - x) / (c - b)
 
-    pump_state = to_bool(
-        raw.get("pump_status") if raw.get("pump_status") is not None else raw.get("pump_on")
-    )
-    valve_state = to_bool(
-        raw.get("valve_status") if raw.get("valve_status") is not None else raw.get("valve_on")
-    )
 
-    recorded_at = raw.get("recorded_at") or datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+def classify_light(cahaya_w: Optional[float]) -> Optional[str]:
+    if cahaya_w is None:
+        return None
+    x = max(0.0, min(1000.0, cahaya_w))
+    candidates = [
+        (trapmf(x, 0, 0, 100, 300), "Mendung"),
+        (trimf(x, 200, 450, 700), "Cerah"),
+        (trapmf(x, 600, 800, 1000, 1000), "Terik"),
+    ]
+    return max(candidates, key=lambda item: item[0])[1]
 
-    return {
-        "device_id": str(raw.get("device_id") or DEFAULT_DEVICE_ID),
-        "recorded_at": recorded_at,
-        "moisture_1": m1,
-        "moisture_2": m2,
-        "moisture_3": m3,
-        "moisture_4": m4,
+
+def classify_moisture(moisture: Optional[float]) -> Optional[str]:
+    if moisture is None:
+        return None
+    x = max(0.0, min(100.0, moisture))
+    candidates = [
+        (trapmf(x, 0, 0, 25, 45), "Kering"),
+        (trimf(x, 35, 55, 75), "Lembab"),
+        (trapmf(x, 65, 80, 100, 100), "Basah"),
+    ]
+    return max(candidates, key=lambda item: item[0])[1]
+
+
+def parse_esp32_payload(raw: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+    ts = now_local()
+    device_id = str(raw.get("device_id") or DEFAULT_DEVICE_ID)
+
+    raw_mode = str(raw.get("mode") or "MANUAL").strip().upper()
+    is_auto = raw_mode.startswith("AUTO")
+    control_mode = "AUTO" if is_auto else "MANUAL"
+
+    # Filter sensor error: ESP32 mengirim -1 jika pH / BH1750 gagal terbaca
+    raw_ph = to_float(raw.get("ph"))
+    ph_ok = raw_ph is not None and 0.0 <= raw_ph <= 14.0
+    soil_ph = round(raw_ph, 2) if ph_ok else None
+
+    raw_cahaya = to_float(raw.get("cahaya_w"))
+    bh1750_ok = raw_cahaya is not None and raw_cahaya >= 0.0
+    light_intensity = round(raw_cahaya, 2) if bh1750_ok else None
+
+    pump_on = to_bool(raw.get("pompa_on"))
+    pump_pwm = max(0, min(255, to_int(raw.get("pompa_pwm")) or 0))
+    flow_rate_lpm = max(0.0, round(to_float(raw.get("flow_lpm")) or 0.0, 2))
+    total_volume_l = max(0.0, round(to_float(raw.get("total_liter")) or 0.0, 2))
+
+    # Parsing 4 zona (M1..M4, V1..V4, pwmZona, rules[{r, a}])
+    moistures: Dict[int, Optional[float]] = {1: None, 2: None, 3: None, 4: None}
+    zones: List[Dict[str, Any]] = []
+    raw_zones = raw.get("zona") if isinstance(raw.get("zona"), list) else []
+
+    for z in raw_zones:
+        if not isinstance(z, dict):
+            continue
+        zid = to_int(z.get("id"))
+        if zid is None or not (1 <= zid <= 4):
+            continue
+
+        z_ok = to_bool(z.get("ok"))
+        z_lembab_raw = to_float(z.get("lembab"))
+        if z_ok and z_lembab_raw is not None and 0.0 <= z_lembab_raw <= 100.0:
+            z_lembab = round(z_lembab_raw, 1)
+        else:
+            z_ok = False
+            z_lembab = None
+
+        moistures[zid] = z_lembab
+        z_pwm = max(0, min(255, to_int(z.get("pwm")) or 0))
+        z_valve = to_bool(z.get("valve"))
+
+        # Redam sisa ruleAktifZona dari ESP32 ketika mode bukan AUTO_FUZZY
+        z_rules: List[Dict[str, Any]] = []
+        if is_auto and isinstance(z.get("rules"), list):
+            for ro in z["rules"]:
+                if not isinstance(ro, dict):
+                    continue
+                r_num = to_int(ro.get("r"))
+                alpha = to_float(ro.get("a"))
+                if r_num is not None and 1 <= r_num <= 9 and alpha is not None and 0.0 < alpha <= 1.0:
+                    z_rules.append({"r": r_num, "a": round(alpha, 2)})
+            z_rules.sort(key=lambda item: item["r"])
+
+        zones.append(
+            {
+                "id": zid,
+                "ok": z_ok,
+                "lembab": z_lembab,
+                "pwm": z_pwm,
+                "valve": z_valve,
+                "rules": z_rules,
+            }
+        )
+
+    zones.sort(key=lambda item: item["id"])
+    valid_m = [m for m in moistures.values() if m is not None]
+    soil_moisture = round(sum(valid_m) / len(valid_m), 2) if valid_m else None
+
+    valve_on = any(z["valve"] for z in zones)
+    moisture_label = classify_moisture(soil_moisture)
+    light_label = classify_light(light_intensity)
+
+    if is_auto:
+        dom_parts = []
+        for z in zones:
+            if z["rules"]:
+                top = max(z["rules"], key=lambda item: item["a"])
+                dom_parts.append(f"Z{z['id']}:R{top['r']}({top['a']:.2f})")
+        active_rule = " | ".join(dom_parts) if dom_parts else "Tidak ada rule aktif"
+        fuzzy_output: Optional[float] = float(pump_pwm)
+    else:
+        active_rule = None
+        fuzzy_output = None
+
+    any_soil_err = any(not z["ok"] for z in zones)
+    if (not bh1750_ok) or (not ph_ok) or any_soil_err:
+        failsafe_state = "SENSOR ERR"
+    else:
+        failsafe_state = "OK"
+
+    telemetry_payload = {
+        "device_id": device_id,
+        "control_mode": control_mode,
+        "recorded_at": fmt_dt(ts),
+        "moisture_1": moistures[1],
+        "moisture_2": moistures[2],
+        "moisture_3": moistures[3],
+        "moisture_4": moistures[4],
         "soil_moisture": soil_moisture,
-        "light_intensity": to_float(
-            raw.get("light") if raw.get("light") is not None else raw.get("light_intensity")
-        ),
-        "soil_ph": to_float(
-            raw.get("ph") if raw.get("ph") is not None else raw.get("soil_ph")
-        ),
-        "flow_rate_lpm": to_float(
-            raw.get("flow_rate") if raw.get("flow_rate") is not None else raw.get("flow_rate_lpm")
-        ),
-        "total_volume_l": to_float(
-            raw.get("water_volume") if raw.get("water_volume") is not None else raw.get("total_volume_l")
-        ),
-        "pump_on": pump_state,
-        "valve_on": valve_state,
-        "fuzzy_duration_sec": fuzzy_duration_sec,
+        "light_intensity": light_intensity,
+        "bh1750_ok": bh1750_ok,
+        "soil_ph": soil_ph,
+        "ph_ok": ph_ok,
+        "flow_rate_lpm": flow_rate_lpm,
+        "total_volume_l": total_volume_l,
+        "pump_on": pump_on,
+        "pump_pwm": pump_pwm,
+        "moisture_label": moisture_label,
+        "light_label": light_label,
+        "active_rule": active_rule,
+        "fuzzy_duration_sec": 0,
         "fuzzy_output": fuzzy_output,
-        "moisture_label": raw.get("moisture_label"),
-        "light_label": raw.get("light_label"),
-        "active_rule": raw.get("active_rule"),
+        "zones": zones,
     }
 
+    status_payload = {
+        "device_id": device_id,
+        "lora_online": True,
+        "mqtt_connected": True,
+        "rssi": to_int(raw.get("rssi")),
+        "bh1750_ok": bh1750_ok,
+        "ph_ok": ph_ok,
+        "control_mode": control_mode,
+        "raw_mode": raw_mode,
+        "pump_on": pump_on,
+        "pump_pwm": pump_pwm,
+        "valve_on": valve_on,
+        "remaining_sec": 0,
+        "total_volume_l": total_volume_l,
+        "failsafe_state": failsafe_state,
+        "last_seen_at": fmt_dt(ts),
+        "zones": zones,
+    }
 
-def forward_payload(endpoint_suffix: str, payload: Dict[str, Any]) -> None:
+    meta = {
+        "ts": ts,
+        "device_id": device_id,
+        "control_mode": control_mode,
+        "pump_on": pump_on,
+        "valve_on": valve_on,
+        "valve_sig": tuple((z["id"], z["valve"]) for z in zones),
+        "soil_moisture": soil_moisture,
+        "light_intensity": light_intensity,
+        "total_volume_l": total_volume_l,
+        "failsafe_state": failsafe_state,
+    }
+
+    return telemetry_payload, status_payload, meta
+
+
+def forward_payload(endpoint_suffix: str, payload: Dict[str, Any], log_info: bool = True) -> None:
     url = f"{API_BASE_URL.rstrip('/')}/{endpoint_suffix.lstrip('/')}"
     resp = requests.post(url, json=payload, timeout=REQUEST_TIMEOUT)
     resp.raise_for_status()
-    logging.info("POST %s -> HTTP %s", url, resp.status_code)
+    if log_info:
+        logging.info("POST %s -> HTTP %s", url, resp.status_code)
+
+
+def track_irrigation_session(meta: Dict[str, Any]) -> None:
+    total = meta["total_volume_l"]
+    prev = STATE["last_total_liter"]
+    if prev is None:
+        delta = 0.0
+    elif total >= prev:
+        delta = total - prev
+    else:
+        # ESP32 restart -> counter total_liter reset
+        delta = total
+    STATE["last_total_liter"] = total
+
+    ts: datetime = meta["ts"]
+    pump_on: bool = meta["pump_on"]
+
+    if pump_on and not STATE["session_active"]:
+        STATE["session_active"] = True
+        STATE["session_started_at"] = ts
+        STATE["session_mode"] = meta["control_mode"]
+        STATE["session_moisture_start"] = meta["soil_moisture"]
+        STATE["session_light_start"] = meta["light_intensity"]
+        STATE["session_valve_used"] = meta["valve_on"]
+        STATE["session_volume_l"] = max(0.0, delta)
+        logging.info("Sesi irigasi dimulai (%s)", meta["control_mode"])
+    elif pump_on and STATE["session_active"]:
+        STATE["session_volume_l"] += max(0.0, delta)
+        if meta["valve_on"]:
+            STATE["session_valve_used"] = True
+    elif (not pump_on) and STATE["session_active"]:
+        STATE["session_volume_l"] += max(0.0, delta)
+        started: datetime = STATE["session_started_at"] or ts
+        duration_sec = max(1, int((ts - started).total_seconds()))
+        irr_payload = {
+            "device_id": meta["device_id"],
+            "mode": STATE["session_mode"],
+            "soil_moisture_start": STATE["session_moisture_start"],
+            "light_intensity_start": STATE["session_light_start"],
+            "duration_sec": duration_sec,
+            "volume_liters": round(STATE["session_volume_l"], 2),
+            "pump_used": True,
+            "valve_used": STATE["session_valve_used"],
+            "failsafe_state": meta["failsafe_state"],
+            "status": "Selesai",
+            "started_at": fmt_dt(started),
+            "ended_at": fmt_dt(ts),
+        }
+        forward_payload("irrigation", irr_payload, log_info=True)
+        STATE["session_active"] = False
+        STATE["session_started_at"] = None
+        STATE["session_volume_l"] = 0.0
 
 
 def on_connect(client: mqtt.Client, userdata: Any, flags: Any, rc: Any, properties: Any = None) -> None:
-    topic = f"{MQTT_TOPIC_PREFIX}/#"
-    logging.info("Terhubung ke MQTT Broker %s:%s (rc=%s), subscribe %s", MQTT_HOST, MQTT_PORT, rc, topic)
-    client.subscribe(topic)
+    failed = getattr(rc, "is_failure", rc != 0)
+    if failed:
+        logging.error("Gagal konek ke MQTT Broker %s:%s (rc=%s)", MQTT_HOST, MQTT_PORT, rc)
+        return
+    logging.info("Terhubung ke MQTT Broker %s:%s, subscribe %s", MQTT_HOST, MQTT_PORT, MQTT_TOPIC)
+    client.subscribe(MQTT_TOPIC)
 
 
 def on_message(client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) -> None:
@@ -135,50 +360,42 @@ def on_message(client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) -> Non
             logging.warning("Payload bukan objek JSON pada topik %s", msg.topic)
             return
 
-        if msg.topic.endswith("/telemetry"):
-            forward_payload("telemetry", normalize_telemetry(raw))
-        elif msg.topic.endswith("/irrigation"):
-            normalized_irr = {
-                "device_id": str(raw.get("device_id") or DEFAULT_DEVICE_ID),
-                "mode": str(raw.get("mode") or "AUTO"),
-                "duration_sec": to_int(
-                    raw.get("irrigation_duration")
-                    if raw.get("irrigation_duration") is not None
-                    else raw.get("duration_sec")
-                ) or 0,
-                "volume_liters": to_float(
-                    raw.get("water_volume")
-                    if raw.get("water_volume") is not None
-                    else raw.get("volume_liters")
-                ) or 0.0,
-                "soil_moisture_start": to_float(raw.get("soil_moisture_start") or raw.get("moisture_1")),
-                "light_intensity_start": to_float(raw.get("light_intensity_start") or raw.get("light")),
-                "status": str(raw.get("status") or "Selesai"),
-                "started_at": raw.get("started_at"),
-                "ended_at": raw.get("ended_at"),
-            }
-            forward_payload("irrigation", normalized_irr)
-        elif msg.topic.endswith("/status"):
-            normalized_status = {
-                "device_id": str(raw.get("device_id") or DEFAULT_DEVICE_ID),
-                "lora_online": to_bool(raw.get("lora_online")) if raw.get("lora_online") is not None else True,
-                "mqtt_connected": True,
-                "rssi": to_int(raw.get("rssi")) or 0,
-                "control_mode": str(raw.get("control_mode") or raw.get("mode") or "AUTO"),
-                "pump_on": to_bool(raw.get("pump_status") if raw.get("pump_status") is not None else raw.get("pump_on")) or False,
-                "valve_on": to_bool(raw.get("valve_status") if raw.get("valve_status") is not None else raw.get("valve_on")) or False,
-                "remaining_sec": to_int(raw.get("remaining_sec")) or 0,
-                "failsafe_state": str(raw.get("failsafe_state") or "OK"),
-            }
-            forward_payload("status", normalized_status)
-        else:
-            logging.info("Topik tidak dipetakan: %s", msg.topic)
+        telemetry_payload, status_payload, meta = parse_esp32_payload(raw)
+        now_mono = time.monotonic()
+        signature = (meta["control_mode"], meta["pump_on"], meta["valve_sig"])
+        state_changed = signature != STATE["last_signature"]
+
+        # Selalu perbarui device_statuses agar dashboard tetap real-time
+        log_status = state_changed or (now_mono - STATE["last_status_log_ts"] >= 30.0)
+        forward_payload("status", status_payload, log_info=log_status)
+        if log_status:
+            STATE["last_status_log_ts"] = now_mono
+
+        # Simpan ke telemetry_readings tiap interval atau saat mode/pompa/valve berubah
+        if state_changed or (now_mono - STATE["last_telemetry_ts"] >= TELEMETRY_INTERVAL_SEC):
+            forward_payload("telemetry", telemetry_payload, log_info=True)
+            STATE["last_telemetry_ts"] = now_mono
+
+        STATE["last_signature"] = signature
+        track_irrigation_session(meta)
+
     except Exception as exc:
         logging.error("Gagal memproses pesan topik %s: %s", msg.topic, exc)
 
 
 def main() -> None:
-    client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2)
+    client_id = f"okra-vps-bridge-{uuid.uuid4().hex[:8]}"
+    logging.info(
+        "Memulai okra-mqtt-bridge (host=%s:%s, topic=%s, api=%s, interval=%.1fs)",
+        MQTT_HOST,
+        MQTT_PORT,
+        MQTT_TOPIC,
+        API_BASE_URL,
+        TELEMETRY_INTERVAL_SEC,
+    )
+    client = mqtt.Client(client_id=client_id, callback_api_version=mqtt.CallbackAPIVersion.VERSION2)
+    if MQTT_USERNAME:
+        client.username_pw_set(MQTT_USERNAME, MQTT_PASSWORD)
     client.on_connect = on_connect
     client.on_message = on_message
     client.connect(MQTT_HOST, MQTT_PORT, keepalive=60)
