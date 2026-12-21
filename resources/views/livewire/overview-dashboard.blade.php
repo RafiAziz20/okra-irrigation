@@ -16,24 +16,20 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-            {{-- Status Node / Wi-Fi berbasis timeout 15 dtk --}}
             <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold {{ $nodeOnline ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200' }}">
                 <span class="w-2 h-2 rounded-full {{ $nodeOnline ? 'bg-emerald-500' : 'bg-rose-500' }}"></span>
                 Wi-Fi: {{ $nodeOnline ? 'Terhubung' : 'Terputus' }}
             </span>
 
-            {{-- Status MQTT --}}
             <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold {{ $mqttConnected ? 'bg-sky-50 text-sky-700 border border-sky-200' : 'bg-amber-50 text-amber-700 border border-amber-200' }}">
                 <span class="w-2 h-2 rounded-full {{ $mqttConnected ? 'bg-sky-500' : 'bg-amber-500' }}"></span>
                 MQTT: {{ $mqttConnected ? 'Terhubung' : 'Terputus' }}
             </span>
 
-            {{-- Pengganti RSSI (ESP32 belum mengirim WiFi.RSSI) --}}
             <span class="inline-flex items-center px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200">
                 Update: {{ $lastSeenHuman }}
             </span>
 
-            {{-- Tombol Refresh Manual --}}
             <button
                 type="button"
                 wire:click="refreshDashboardData"
@@ -87,7 +83,7 @@
             <p class="text-[11px] text-slate-500 mt-2">Klik M1–M4 untuk detail rule Fuzzy &amp; nilai &alpha;</p>
         </div>
 
-        {{-- Radiasi / Intensitas Cahaya (W/m² utama + lux pendamping estimasi) --}}
+        {{-- Radiasi / Intensitas Cahaya --}}
         <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-5">
             <div class="text-xs font-semibold uppercase tracking-wider text-slate-500">Intensitas Cahaya</div>
             <div class="mt-2 flex items-baseline justify-between gap-2">
@@ -115,7 +111,7 @@
             @endif
         </div>
 
-        {{-- pH Tanah (1 desimal sesuai resolusi rawPH / 10.0) --}}
+        {{-- pH Tanah --}}
         <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-5">
             <div class="text-xs font-semibold uppercase tracking-wider text-slate-500">pH Tanah</div>
             <div class="mt-2 flex items-baseline justify-between gap-2">
@@ -148,7 +144,6 @@
 
     {{-- Panel Fuzzy Mamdani & Status Aktuator --}}
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {{-- Keputusan Logika Fuzzy Mamdani --}}
         <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-5 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <h2 class="text-base font-bold text-slate-900">Inferensi Logika Fuzzy Mamdani</h2>
@@ -174,7 +169,6 @@
             </div>
         </div>
 
-        {{-- Status Aktuator & Failsafe --}}
         <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-5 space-y-3">
             <div class="flex items-center justify-between gap-2">
                 <h2 class="text-base font-bold text-slate-900">Status Aktuator &amp; Failsafe</h2>
@@ -201,7 +195,6 @@
                 </div>
             </div>
 
-            {{-- Status Solenoid Valve V1 - V4 (klik untuk detail zona) --}}
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                 @foreach ($zones as $zId => $z)
                     <button
@@ -267,9 +260,7 @@
             </div>
         @endif
 
-        {{-- Baris Kontrol Mode, Flow & Pompa Utama --}}
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {{-- Mode Sistem & Reset Flow --}}
             <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
                 <div class="text-xs font-semibold uppercase tracking-wider text-slate-500">Mode Sistem &amp; Flowmeter</div>
                 <div class="flex flex-wrap gap-2">
@@ -313,7 +304,6 @@
                 </p>
             </div>
 
-            {{-- Kontrol Pompa Utama (SET_POMPA) --}}
             <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
                 <div class="flex items-center justify-between gap-2">
                     <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Pompa Utama (SET_POMPA)</span>
@@ -351,7 +341,6 @@
             </div>
         </div>
 
-        {{-- Kontrol Per Zona Z1 - Z4 (IRIGASI_ZONA & SET_VALVE) --}}
         <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
             @foreach ($zones as $zId => $z)
                 @php
@@ -372,7 +361,6 @@
                     </div>
 
                     <div class="flex flex-col gap-1.5">
-                        {{-- 1-Klik Aman: IRIGASI_ZONA (Valve + Pompa bersamaan) --}}
                         <button
                             type="button"
                             wire:click="sendZoneIrrigation({{ $zId }}, {{ $zoneIrrigating ? 'false' : 'true' }})"
@@ -385,7 +373,6 @@
                             {{ $zoneIrrigating ? "Stop Irigasi Z{$zId}" : "Siram Z{$zId} (V{$zId}+Pompa)" }}
                         </button>
 
-                        {{-- Individual: SET_VALVE --}}
                         <button
                             type="button"
                             wire:click="sendValve({{ $zId }}, {{ $z['valve'] ? 'false' : 'true' }})"
@@ -402,7 +389,6 @@
             @endforeach
         </div>
 
-        {{-- 5 Riwayat Perintah Kontrol Terakhir --}}
         <div class="border border-slate-200 rounded-lg overflow-hidden">
             <div class="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
                 <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">5 Perintah Kontrol Terakhir</span>
@@ -445,68 +431,146 @@
         </div>
     </div>
 
-    {{-- Panel Analitik Prediksi Machine Learning (dirombak di Revisi 5) --}}
+    {{-- Panel Analitik Prediksi Machine Learning (Revisi 5: Residual Learning per Zona) --}}
     <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-5 space-y-4">
-        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2">
             <div>
                 <h2 class="text-base font-bold text-slate-900">Analitik Prediksi Machine Learning</h2>
                 <p class="text-xs text-slate-500 mt-0.5">
-                    Perbandingan kebutuhan air &amp; proyeksi kelembapan tanah untuk <span class="font-medium text-slate-700">{{ $deviceId }}</span>
+                    Prediksi penurunan kelembapan tanah &amp; estimasi waktu menuju ambang kering (&le; {{ $latestPrediction ? number_format($latestPrediction['dry_threshold_pct'], 0) : '45' }}%) per zona M1–M4 untuk <span class="font-medium text-slate-700">{{ $deviceId }}</span>
                 </p>
             </div>
-            @if ($latestPrediction)
-                <span class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold {{ $latestPrediction['status'] === 'ready' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800' }}">
-                    Status ML: {{ $latestPrediction['status'] }}
+            <div class="flex flex-wrap items-center gap-2">
+                <span class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200">
+                    Horizon {{ $latestPrediction ? $latestPrediction['horizon_minutes'] : 60 }} mnt &bull; Ambang Kering &le; {{ $latestPrediction ? number_format($latestPrediction['dry_threshold_pct'], 0) : '45' }}%
                 </span>
-            @endif
+                @if ($latestPrediction)
+                    @php
+                        $mlStatus = $latestPrediction['status'];
+                        $mlBadgeClass = $mlStatus === 'ready'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : ($mlStatus === 'stale_data' || $mlStatus === 'sensor_err'
+                                ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                : 'bg-amber-100 text-amber-800');
+                    @endphp
+                    <span class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold {{ $mlBadgeClass }}">
+                        Status ML: {{ $mlStatus }}
+                    </span>
+                @endif
+            </div>
         </div>
 
-        @if ($latestPrediction && $latestPrediction['status'] === 'ready')
-            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-                    <div class="flex items-center justify-between">
-                        <span class="text-xs font-semibold uppercase tracking-wider text-sky-700">Prediksi Kebutuhan Air</span>
-                        <span class="font-mono text-xs text-slate-500">{{ $latestPrediction['model_version'] }}</span>
-                    </div>
-                    <div class="flex items-baseline justify-between gap-2">
-                        <span class="text-2xl font-bold text-slate-900">{{ $latestPrediction['predicted_water_liters'] }}</span>
-                        <span class="text-xs font-semibold px-2.5 py-1 rounded bg-sky-100 text-sky-800">
-                            Durasi ML: {{ $latestPrediction['predicted_duration_sec'] }}
-                        </span>
-                    </div>
-                    <div class="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-                        <span>Output Fuzzy: <strong class="text-slate-900">{{ $latestPrediction['fuzzy_output'] }}</strong></span>
-                        <span>Update: <strong class="text-slate-800">{{ $latestPrediction['predicted_at'] }} WIB</strong></span>
-                    </div>
+        @if ($latestPrediction)
+            @if ($latestPrediction['status_note'] !== '')
+                <div class="rounded-lg border px-3.5 py-2.5 text-xs {{ $latestPrediction['status'] === 'ready' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : ($latestPrediction['status'] === 'stale_data' || $latestPrediction['status'] === 'sensor_err' ? 'bg-rose-50 border-rose-200 text-rose-700' : 'bg-amber-50 border-amber-200 text-amber-800') }}">
+                    {{ $latestPrediction['status_note'] }}
+                    <span class="text-slate-600"> &bull; Update: <strong>{{ $latestPrediction['predicted_at'] }} WIB</strong></span>
+                    @if ($latestPrediction['status'] === 'ready')
+                        <span class="text-slate-600"> &bull; Target: <strong>{{ $latestPrediction['target_time'] }} WIB</strong></span>
+                    @endif
                 </div>
+            @endif
 
-                <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-                    <div class="flex items-center justify-between">
-                        <span class="text-xs font-semibold uppercase tracking-wider text-indigo-700">Prediksi Kelembapan Tanah</span>
-                        <span class="text-xs font-medium px-2 py-0.5 rounded bg-indigo-100 text-indigo-800">
-                            Horizon {{ $latestPrediction['horizon_minutes'] }} mnt
-                        </span>
-                    </div>
-                    <div class="flex items-baseline justify-between gap-2">
-                        <span class="text-2xl font-bold text-slate-900">{{ $latestPrediction['predicted_soil_moisture'] }}</span>
-                        <span class="text-xs font-semibold px-2.5 py-1 rounded {{ str_starts_with($latestPrediction['moisture_drop_pct'], '-') ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800' }}">
-                            Drop: {{ $latestPrediction['moisture_drop_pct'] }}
-                        </span>
-                    </div>
-                    <div class="pt-2 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
-                        <span>Kelembapan Saat Ini: <strong class="text-slate-900">{{ $soilMoisture !== null ? number_format($soilMoisture, 1) . '%' : '-' }}</strong></span>
-                        <span>Target Waktu: <strong class="text-slate-800">{{ $latestPrediction['target_time'] }}</strong></span>
-                    </div>
+            {{-- Grid 4 Kartu Prediksi / Progres Zona M1 - M4 --}}
+            <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                @foreach ($latestPrediction['zones'] as $mz)
+                    @if ($mz['status'] === 'ready')
+                        @php
+                            $dropVal = $mz['drop_pct'] ?? 0.0;
+                            $dropPositive = $dropVal >= 0.05;
+                            $etaAlert = $mz['eta_status'] === 'already_dry';
+                        @endphp
+                        <div class="p-4 rounded-xl bg-slate-50 border {{ $etaAlert ? 'border-rose-200 bg-rose-50' : 'border-slate-200' }} space-y-2.5">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="text-xs font-bold uppercase tracking-wider text-indigo-700">Zona M{{ $mz['id'] }}</span>
+                                <span class="text-[11px] font-semibold px-2 py-0.5 rounded {{ $dropPositive ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800' }}">
+                                    &Delta; {{ $dropVal > 0 ? '-' : ($dropVal < 0 ? '+' : '') }}{{ number_format(abs($dropVal), 2) }}%
+                                </span>
+                            </div>
+                            <div>
+                                <div class="text-[11px] text-slate-500">
+                                    Saat ini {{ $mz['current_moisture'] !== null ? number_format($mz['current_moisture'], 1) . '%' : '-' }} &rarr; Proyeksi +{{ $latestPrediction['horizon_minutes'] }} mnt
+                                </div>
+                                <div class="text-2xl font-bold text-slate-900 mt-0.5">
+                                    {{ $mz['predicted_moisture'] !== null ? number_format($mz['predicted_moisture'], 1) . '%' : '-' }}
+                                </div>
+                            </div>
+                            <div class="p-2 rounded-lg border {{ $etaAlert ? 'bg-white border-rose-200 text-rose-700' : 'bg-white border-slate-200 text-slate-700' }} text-xs">
+                                <div class="text-[10px] uppercase tracking-wider text-slate-500">Estimasi ke &le; {{ number_format($latestPrediction['dry_threshold_pct'], 0) }}%</div>
+                                <div class="font-bold mt-0.5">{{ $mz['eta_label'] }}</div>
+                            </div>
+                            <div class="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500">
+                                <span>
+                                    MAE: <strong class="text-slate-700">{{ $mz['mae'] !== null ? number_format($mz['mae'], 2) : '-' }}</strong>
+                                    (base {{ $mz['baseline_zero_mae'] !== null ? number_format($mz['baseline_zero_mae'], 2) : '-' }})
+                                </span>
+                                <span>R&sup2;: <strong class="text-slate-700">{{ $mz['r2'] !== null ? number_format($mz['r2'], 2) : '-' }}</strong></span>
+                            </div>
+                            @if ($mz['lag_fallback'])
+                                <div class="text-[10px] text-amber-800">Riwayat &lt; 30 mnt (lag sementara)</div>
+                            @endif
+                        </div>
+                    @elseif ($mz['status'] === 'sensor_err')
+                        <div class="p-4 rounded-xl bg-rose-50 border border-rose-200 space-y-2">
+                            <div class="flex items-center justify-between">
+                                <span class="text-xs font-bold uppercase tracking-wider text-rose-700">Zona M{{ $mz['id'] }}</span>
+                                <span class="text-[11px] font-semibold px-2 py-0.5 rounded bg-white text-rose-700 border border-rose-200">ERR</span>
+                            </div>
+                            <div class="text-sm font-bold text-rose-700">Sensor tidak valid</div>
+                            <p class="text-[11px] text-rose-700">Prediksi zona ini dilewati sementara tanpa memengaruhi zona lain.</p>
+                        </div>
+                    @else
+                        <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="text-xs font-bold uppercase tracking-wider text-slate-700">Zona M{{ $mz['id'] }}</span>
+                                <span class="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-200 text-slate-700">
+                                    {{ $mz['status'] === 'stale_data' ? 'Offline' : 'Latih Data' }}
+                                </span>
+                            </div>
+                            <div class="text-xs text-slate-600">
+                                Saat ini: <strong class="text-slate-900">{{ $mz['current_moisture'] !== null ? number_format($mz['current_moisture'], 1) . '%' : '-' }}</strong>
+                            </div>
+                            <div class="space-y-1">
+                                <div class="flex items-center justify-between text-[11px] text-slate-600">
+                                    <span>Progres jendela 5-mnt</span>
+                                    <strong class="text-slate-800">{{ $mz['ready_windows'] }} / {{ $mz['min_required'] }}</strong>
+                                </div>
+                                <div style="width:100%; height:6px; background:#e2e8f0; border-radius:9999px; overflow:hidden;">
+                                    <div style="width:{{ max(0, min(100, $mz['pct'])) }}%; height:100%; background:{{ $mz['model_ready'] ? '#059669' : '#4f46e5' }};"></div>
+                                </div>
+                                <div class="text-[10px] text-slate-500">
+                                    Alami: {{ $mz['natural_windows'] }} &bull; Irigasi: {{ $mz['irrigated_windows'] }}
+                                </div>
+                            </div>
+                        </div>
+                    @endif
+                @endforeach
+            </div>
+
+            {{-- Ringkasan Model & Metodologi --}}
+            <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 text-xs text-slate-600">
+                <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+                    <span>Model: <strong class="font-mono text-slate-800">{{ $latestPrediction['model_version'] }}</strong></span>
+                    <span>Metode: <strong class="text-slate-800">Residual Learning (skenario tanpa siram)</strong></span>
+                    <span>Zona Terlatih: <strong class="text-slate-800">{{ $latestPrediction['zones_trained'] }}/4</strong></span>
+                    @if ($latestPrediction['avg_mae'] !== null)
+                        <span>Rata-rata MAE: <strong class="text-slate-800">{{ $latestPrediction['avg_mae'] }}%</strong> (baseline zero-drop {{ $latestPrediction['avg_baseline_zero_mae'] ?? '-' }}%)</span>
+                    @endif
+                    @if ($latestPrediction['avg_r2'] !== null)
+                        <span>R&sup2;: <strong class="text-slate-800">{{ $latestPrediction['avg_r2'] }}</strong></span>
+                    @endif
+                </div>
+                <div class="text-[11px] text-slate-500">
+                    Total log: {{ number_format($latestPrediction['total_telemetry_rows']) }} baris
+                    @if ($latestPrediction['last_trained_at'] !== '')
+                        &bull; Latih terakhir: {{ $latestPrediction['last_trained_at'] }} WIB
+                    @endif
                 </div>
             </div>
         @else
             <div class="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-sm text-slate-600">
-                Prediksi Machine Learning belum tersedia atau masih menunggu data historis
-                @if ($latestPrediction)
-                    (<span class="font-semibold text-slate-800">{{ $latestPrediction['status'] }}</span> &bull; {{ $latestPrediction['predicted_at'] }} WIB).
-                @else
-                    (belum ada baris di tabel <code class="text-xs font-mono">ml_predictions</code>).
-                @endif
+                Model prediksi penurunan kelembapan tanah per zona (horizon <strong>60 mnt</strong>, ambang kering <strong>&le; 45%</strong>) siap dijalankan dan sedang menunggu data historis dari ESP32
+                (belum ada baris di tabel <code class="text-xs font-mono">ml_predictions</code>).
             </div>
         @endif
     </div>
