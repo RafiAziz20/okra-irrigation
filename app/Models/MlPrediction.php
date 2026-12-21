@@ -2,13 +2,10 @@
 
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
 class MlPrediction extends Model
 {
-    use HasFactory;
-
     protected $table = 'ml_predictions';
 
     protected $fillable = [
@@ -26,23 +23,32 @@ class MlPrediction extends Model
         'predicted_soil_moisture',
         'moisture_drop_pct',
         'horizon_minutes',
+        'dry_threshold_pct',
+        'zones_prediction_json',
+        'training_progress_json',
+        'metrics_json',
         'model_version',
         'status',
+        'status_note',
     ];
 
     protected $casts = [
         'predicted_at' => 'datetime',
         'target_time' => 'datetime',
-        'soil_moisture' => 'decimal:2',
-        'light_intensity' => 'decimal:2',
-        'soil_ph' => 'decimal:2',
-        'flow_rate_lpm' => 'decimal:3',
-        'predicted_water_liters' => 'decimal:3',
+        'soil_moisture' => 'float',
+        'light_intensity' => 'float',
+        'soil_ph' => 'float',
+        'flow_rate_lpm' => 'float',
+        'predicted_water_liters' => 'float',
         'predicted_duration_sec' => 'integer',
         'fuzzy_duration_sec' => 'integer',
-        'fuzzy_output' => 'decimal:2',
-        'predicted_soil_moisture' => 'decimal:2',
-        'moisture_drop_pct' => 'decimal:2',
+        'fuzzy_output' => 'float',
+        'predicted_soil_moisture' => 'float',
+        'moisture_drop_pct' => 'float',
         'horizon_minutes' => 'integer',
+        'dry_threshold_pct' => 'float',
+        'zones_prediction_json' => 'array',
+        'training_progress_json' => 'array',
+        'metrics_json' => 'array',
     ];
 }
